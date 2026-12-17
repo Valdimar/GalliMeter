@@ -1,0 +1,3 @@
+LIBRARY "_gallimeter.dll"
+EXPORTS
+    luaopen__gallimeter
