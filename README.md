@@ -5,7 +5,7 @@ your gallimaufry gain, a board of all eight sectors (boss fought or killed, coff
 roaming NMs) and your tracked drops with their item icons. Kill times (splits) are a command
 away. Every run is saved to history and as a readable report.
 
-**Version:** 2.0  **Commands:** `//galli`, `//gallimeter`
+**Author:** Valdimar @ Phoenix  **Version:** 2.1  **Commands:** `//galli`, `//gallimeter`
 
 If the window ever looks wrong, `//galli ui` says what nui is doing and `//galli ui text` switches
 to the plain text box.
@@ -217,4 +217,4 @@ or the addon wasn't loaded at the time), mark it yourself during the run:
 - Drawing: [nui](https://github.com/jintawk/nui) by jintawk (BSD 3-Clause, see
   `plugin/NUI-LICENSE`). The art it draws is read from your own game install; none of it ships
   with the addon.
-- GalliMeter by Bibbidi.
+- GalliMeter by Valdimar @ Phoenix.

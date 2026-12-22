@@ -29,8 +29,8 @@
 --]]
 
 _addon.name = 'GalliMeter'
-_addon.author = 'Bibbidi'
-_addon.version = '2.0'
+_addon.author = 'Valdimar @ Phoenix'
+_addon.version = '2.1'
 _addon.commands = {'galli', 'gallimeter'}
 
 -- (2.0) Says in chat when a newer version is on GitHub (once per load; see update_check.lua).
