@@ -5,7 +5,7 @@ your gallimaufry gain, a board of all eight sectors (boss fought or killed, coff
 roaming NMs) and your tracked drops with their item icons. Kill times (splits) are a command
 away. Every run is saved to history and as a readable report.
 
-**Author:** Valdimar @ Phoenix  **Version:** 2.1  **Commands:** `//galli`, `//gallimeter`
+**Author:** Valdimar @ Phoenix  **Version:** 2.2  **Commands:** `//galli`, `//gallimeter`
 
 If the window ever looks wrong, `//galli ui` says what nui is doing and `//galli ui text` switches
 to the plain text box.
@@ -67,6 +67,9 @@ From top to bottom:
   shorten to `3/8`, and if it's still tight the NM count moves up beside the boss name, so the
   two never overlap. The window widens itself if needed so every boss name fits in full.
   The line above the board shows the #? mystery coffers on each floor.
+- **Aminon** (2.2) has a slim row under the basement: green with the time into the run it was killed
+  (`killed at 41m 20s`), amber while you're fighting it, `not fought` until then. Its kill is in
+  `//galli splits` and the reports like any boss's.
 - A boss's cell turns amber from the first time it acts or is acted on, and green at the kill
   (from the "defeats" / "falls to the ground" line, or `//galli kill`, below). Fight times are in
   `//galli splits` and the reports; the window has no separate fight block (removed in 1.0 for a
@@ -91,12 +94,14 @@ How it behaves:
   -------------
   E 1/4 | F 1/4
   G -   | H -
+  Aminon
   ```
 
   The run's gain, then the top floor (A-D) above the line and the basement (E-H) below it. A
   sector's letter is green once its boss is killed and grey until then; next to it, the coffers
   opened there out of those its status report counted, green once they're all open, or `-` until a
-  report for that sector has come in. The INVENTORY FULL bar still shows when your bags are full. It
+  report for that sector has come in. **Aminon** (2.2) is green once killed, amber while fought, grey
+  until then. The INVENTORY FULL bar still shows when your bags are full. It
   keeps the same size for the whole run. **+** brings the full window back. (Game-style window only;
   the plain text box has no minimized view.)
 - **Each view keeps its own spot** (1.9): drag the full window and the minimized one anywhere, and
@@ -143,14 +148,21 @@ and its panel can show, hide, lock and unlock GalliMeter (`//galli show` / `hide
 anywhere while Nexus isn't loaded, and the text-box mode isn't affected. See Nexus's README. **Keep the Nexus lines**
 (marked 0.6 in `GalliMeter.lua`) and the file `nexus_client.lua` when changing GalliMeter.
 
-## Reloading mid-run
+## Reloading, logging out or disconnecting mid-run
 
 Reloading GalliMeter in the middle of a Sortie run (`//lua r gallimeter`, after an update for
-example) keeps it **one run**. The run in progress is kept in `data/inprogress_<character>.lua`
-when the addon unloads, and every 30 seconds during a run, so a game crash loses at most that much.
+example) keeps it **one run**. So does logging out or disconnecting (2.2), and the game closing.
+The run in progress is kept in `data/inprogress_<character>.lua` when the addon unloads or you log
+out, and every 30 seconds during a run, so a game crash loses at most that much.
 
 - **Loaded again in Sortie within 30 minutes:** the run continues, with its start time,
-  coffers, kills, drops and gain, and chat says `picked up your run from before the reload`.
+  coffers, kills, drops and gain, and chat says `picked up your run from before the reload` (or
+  `before you logged out`, or `before the game closed`).
+- **Logged out or disconnected (2.2):** the run is kept, not saved as finished. If you log back in
+  outside Sortie, chat says the run is kept and for how long; go back into Sortie within 30
+  minutes of logging out and it carries on as the same run. After that it's saved as a finished
+  run (ended by `logout`). The same goes for a run kept by the 30-second save when the game closed
+  without GalliMeter unloading (ended by `game closed`).
   Gallimaufry gained while it was unloaded is recovered from the running total on the next gain
   line. Coffers opened and kills while it was unloaded aren't seen (a sector's coffers come back
   with its next status report line).
@@ -161,8 +173,8 @@ when the addon unloads, and every 30 seconds during a run, so a game crash loses
   combined, kill times put on one clock, and the earlier part's history entry and report file
   removed, so it's saved as one run with one report.
 - **Never joined:** a kept run that was saved because you'd already left Sortie when GalliMeter
-  loaded again, a run ended by zoning out or logging out, and anything more than 30 minutes
-  apart. Those stay separate runs.
+  loaded again (other than after a logout or the game closing, above), a run ended by zoning out,
+  and anything more than 30 minutes apart. Those stay separate runs.
 - The kept file is removed as soon as a run is saved or a new one starts.
 
 ## Marking a boss dead by hand
@@ -171,10 +183,11 @@ If GalliMeter missed a kill (its "defeats" / "falls to the ground" line never re
 or the addon wasn't loaded at the time), mark it yourself during the run:
 
 - `//galli kill <sector or boss>`: `//galli kill A`, `//galli kill ghatjot`, or the start of a
-  name, `//galli kill trib`. The cell turns green and the kill is added to `//galli splits` and the
+  name, `//galli kill trib`. Aminon is `//galli kill aminon` (or `am`). The cell turns green and the kill is added to `//galli splits` and the
   run's report, marked `(marked by hand)` and timed to when you typed it.
 - **Its gallimaufry is added to the run** (1.5): 2,000 for a ground-floor boss (A-D), 10,000 for a
-  basement boss (E-H), from BG Wiki. But only if chat didn't already count it: when the kill line
+  basement boss (E-H), from BG Wiki. Nothing is added for Aminon: no fixed reward for him is
+  known. But only if chat didn't already count it: when the kill line
   was missed but the reward line came in, GalliMeter has that gain already, and chat says `its
   2,000 gallimaufry was already counted from chat` instead of adding it twice. (GalliMeter notes
   every gain of exactly 2,000 or 10,000 that no seen kill claimed, for this.)
@@ -208,6 +221,15 @@ or the addon wasn't loaded at the time), mark it yourself during the run:
   from the last minute (including one from opening Currencies 2 yourself) is used without asking
   again. If no total has come in yet this run, the run's starting total is worked out from the
   reading instead, and the gain follows the game's total from then on.
+- **Checked against the game at the end (2.2):** when you leave Sortie, GalliMeter asks the game
+  for your gallimaufry total once the next zone has loaded (the same request as `//galli recalc`),
+  and if the saved run's gain is off it's corrected in the history and the report file (renamed to
+  the new gain), and chat says by how much: `+3,300, not +2,300 (1,000 missed)`. Nothing is said
+  when they match. A reward `//galli kill` added for a boss killed before GalliMeter saw any total
+  is kept. If no total was known for the run, it's read from the game a few seconds after you
+  enter Sortie, so this works with chat filters that show only `received 300 gallimaufry` too.
+- **Lines counted twice (2.2):** a gain line with no total that shows up twice is taken back off
+  when the next total comes in (the next full line, or the game's total at the end of the run).
 - `//galli timeline [target]`: estimated days to your next Prime milestone (or a target).
 - `//galli import [name|all]`: rebuild history from Windower chat logs.
 - `//galli endrun`, `//galli reset`, `//galli clear_runs`.

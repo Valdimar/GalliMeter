@@ -3,7 +3,8 @@
  GalliMeter - Sortie run tracker for Windower 4 (FFXI)
 ================================================================================
  Tracks each Sortie run: gallimaufry gained, coffers opened, major bosses and
- roaming NMs killed (with kill times), tracked drops and the party's jobs.
+ roaming NMs killed (with kill times; Aminon too), tracked drops and the party's jobs.
+ Each run's gain is checked against the game's own gallimaufry total when you leave.
  Shows a live run window and keeps a run history with a report file for every run.
 
  The run window is drawn with nui (https://github.com/jintawk/nui), so it uses the
@@ -18,6 +19,8 @@
    data/history.lua.bak        Backup copy of history.lua from before the last save
    data/runs/<character>/      One readable text report per finished run
                                (YYYY-MM-DD_HH-MM-SS_gain-<amount>.txt)
+   data/inprogress_<char>.lua  The run in progress, kept across a reload, a logout or a
+                               crash (removed once the run is saved)
 
  Quick start:
    //galli help                List all commands
@@ -30,7 +33,7 @@
 
 _addon.name = 'GalliMeter'
 _addon.author = 'Valdimar @ Phoenix'
-_addon.version = '2.1'
+_addon.version = '2.2'
 _addon.commands = {'galli', 'gallimeter'}
 
 -- (2.0) Says in chat when a newer version is on GitHub (once per load; see update_check.lua).
@@ -149,6 +152,9 @@ local tracked_drop_order = {
 }
 
 local sector_order = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'}
+-- (2.2) The eight sector bosses, then Aminon (key 'AM'), whose battlefield is reached from Sector E.
+-- Kills, fight times and splits use this; the board's eight cells still use sector_order.
+local boss_key_order = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'AM'}
 local major_boss_by_sector = {
     A = 'Ghatjot',
     B = 'Leshonn',
@@ -158,6 +164,7 @@ local major_boss_by_sector = {
     F = 'Gartell',
     G = 'Triboulex',
     H = 'Aita',
+    AM = 'Aminon',
 }
 
 local major_boss_sector_by_name = {
@@ -169,6 +176,7 @@ local major_boss_sector_by_name = {
     gartell = 'F',
     triboulex = 'G',
     aita = 'H',
+    aminon = 'AM',
 }
 
 -- Roaming minor NMs (one per sector); BG Wiki "Minor NM Gallimaufry" table.
@@ -242,6 +250,7 @@ local function new_boss_kills_state()
         F = false,
         G = false,
         H = false,
+        AM = false,
     }
 end
 
@@ -276,7 +285,7 @@ local function copy_boss_kills(src)
         return out
     end
 
-    for _, sector in ipairs(sector_order) do
+    for _, sector in ipairs(boss_key_order) do
         out[sector] = src[sector] and true or false
     end
 
@@ -288,7 +297,7 @@ local function has_any_boss_kills(boss_kills)
         return false
     end
 
-    for _, sector in ipairs(sector_order) do
+    for _, sector in ipairs(boss_key_order) do
         if boss_kills[sector] then
             return true
         end
@@ -1281,9 +1290,11 @@ local function boss_kills_summary_string(boss_kills, include_names)
     end
 
     local parts = {}
-    for _, sector in ipairs(sector_order) do
+    for _, sector in ipairs(boss_key_order) do
         if boss_kills[sector] then
-            if include_names then
+            if sector == 'AM' then
+                parts[#parts + 1] = 'Aminon'
+            elseif include_names then
                 parts[#parts + 1] = sector .. ':' .. (major_boss_by_sector[sector] or '?')
             else
                 parts[#parts + 1] = sector
@@ -1333,8 +1344,10 @@ local function timeline_report_lines(timeline)
 
     for _, entry in ipairs(timeline) do
         local label = entry.kind == 'boss' and 'Boss' or 'Roaming NM'
-        lines[#lines + 1] = ('%s - [%s] %s: %s%s'):format(format_duration(entry.elapsed), label, entry.sector or '?',
-            entry.name or '?', entry.manual and ' (marked by hand)' or '')
+        local who = entry.sector == 'AM' and (entry.name or 'Aminon')
+            or ((entry.sector or '?') .. ': ' .. (entry.name or '?'))
+        lines[#lines + 1] = ('%s - [%s] %s%s'):format(format_duration(entry.elapsed), label, who,
+            entry.manual and ' (marked by hand)' or '')
     end
 
     return lines
@@ -1502,7 +1515,7 @@ end
 local function resolve_boss_sector(arg)
     local text = normalize_boss_name(arg or '')
     if not text then
-        return nil, 'name a sector (A-H) or a boss'
+        return nil, 'name a sector (A-H), a boss or aminon'
     end
     if #text == 1 and major_boss_by_sector[text:upper()] then
         return text:upper()
@@ -1528,7 +1541,7 @@ local function resolve_boss_sector(arg)
         end
         return nil, '"' .. tostring(arg) .. '" could be ' .. table.concat(names, ' or ')
     end
-    return nil, 'no boss called "' .. tostring(arg) .. '" (bosses: Ghatjot, Leshonn, Skomora, Degei, Dhartok, Gartell, Triboulex, Aita)'
+    return nil, 'no boss called "' .. tostring(arg) .. '" (bosses: Ghatjot, Leshonn, Skomora, Degei, Dhartok, Gartell, Triboulex, Aita, Aminon)'
 end
 
 -- Roaming NMs can rematerialize and be killed multiple times per run, so this tracks a count rather
@@ -1680,13 +1693,32 @@ local function ensure_boss_encounter(sector, boss_name)
     return state.current.boss_encounters[sector]
 end
 
--- Returns the sector whose major boss this mob id is, or nil.
-local function boss_sector_of(mob_id)
-    if not mob_id then
-        return nil
+-- Returns the sector whose major boss this mob id is (AM for Aminon), or nil. (2.2) Each id is
+-- looked up once per run: the answer is remembered, so an action costs a table lookup per actor
+-- and target instead of a mob lookup. Ids are only remembered once the mob's name has loaded.
+local boss_sector_of
+do
+    local known, known_run, known_start = {}, nil, nil
+    boss_sector_of = function(mob_id)
+        if not mob_id then
+            return nil
+        end
+        -- A new run (start_run reuses the same table, so its start time is checked too).
+        if known_run ~= state.current or known_start ~= state.current.start_time then
+            known, known_run, known_start = {}, state.current, state.current.start_time
+        end
+        local hit = known[mob_id]
+        if hit ~= nil then
+            return hit or nil
+        end
+        local mob = windower.ffxi.get_mob_by_id(mob_id)
+        if not (mob and type(mob.name) == 'string' and mob.name ~= '') then
+            return nil
+        end
+        local sector = major_boss_sector_by_name[normalize_boss_name(mob.name) or ''] or false
+        known[mob_id] = sector
+        return sector or nil
     end
-    local mob = windower.ffxi.get_mob_by_id(mob_id)
-    return mob and major_boss_sector_by_name[normalize_boss_name(mob.name) or '']
 end
 
 -- Fight start: the first action in which a major boss acts or is acted on. Sortie is
@@ -1924,7 +1956,7 @@ local function boss_encounter_hud_line(sector, enc)
         return nil
     end
 
-    local name = sector .. ' (' .. (enc.boss_name or major_boss_by_sector[sector] or '?') .. ') '
+    local name = sector == 'AM' and 'Aminon ' or (sector .. ' (' .. (enc.boss_name or major_boss_by_sector[sector] or '?') .. ') ')
     if not enc.start_time then
         return name .. 'killed ' .. os.date('%H:%M:%S', enc.end_time)
     end
@@ -2181,6 +2213,16 @@ do
             }
         end
 
+        -- (2.2) Aminon: killed (with when, into the run), being fought, or not yet.
+        local am = encounters.AM
+        v.aminon = {
+            killed = cur.boss_kills and cur.boss_kills.AM or false,
+            fighting = am ~= nil and am.end_time == nil,
+        }
+        if v.aminon.killed and am and am.end_time and cur.start_time then
+            v.aminon.at = math.max(am.end_time - cur.start_time, 0)
+        end
+
         local m = coffers.mystery or {}
         v.mystery = {
             top = {tonumber(m.top and m.top.opened) or 0, tonumber(m.top and m.top.total) or 0},
@@ -2220,6 +2262,7 @@ do
                 sec('G', false, true, 2, 4, 0), sec('H', false, false, 0, 0, 0),
             },
             mystery = {top = {1, 1}, basement = {0, 1}},
+            aminon = {killed = false, fighting = false},
             drops = {
                 {label = 'Sapphire', count = 1, item_id = ids.rakaznar_sapphire},
                 {label = 'Old Case', count = 3, item_id = ids.old_case},
@@ -2321,6 +2364,11 @@ do
                 y = y + 8
             end
         end
+
+        -- (2.2) Aminon, under the basement: green once killed, amber while fought, grey until then.
+        local am = v.aminon or {}
+        b:text(left, y + 2, 'Aminon', am.killed and C.good or (am.fighting and C.warn or C.muted))
+        y = y + LINE + 2
         y = y + 3
 
         if v.inventory_full then
@@ -2426,6 +2474,17 @@ do
                     end
                     y = y + ch + gap
                 end
+
+                -- (2.2) Aminon, in a slim row under the basement: green with its kill time once
+                -- killed, amber while fought, plain until then.
+                local am = v.aminon or {}
+                local am_h = LINE + 6
+                b:rect(PAD, y, right, y + am_h, am.killed and C.cell_killed or (am.fighting and C.cell_fight or C.cell))
+                b:text(PAD + 4, y + 3, 'Aminon', am.killed and C.good or (am.fighting and C.warn or C.text))
+                local am_status = am.killed and (am.at and ('killed at ' .. format_duration(am.at)) or 'killed')
+                    or (am.fighting and 'fighting' or 'not fought')
+                right_text(b, right - 4, y + 3, am_status, am.killed and C.good or (am.fighting and C.warn or C.muted))
+                y = y + am_h + gap
                 y = y + 2
 
                 -- Tracked drops, with their icons.
@@ -2742,6 +2801,12 @@ do
     local reading = nil         -- {value = total, at = os.time()}
     local waiting = nil         -- os.clock() when we asked
     local last_ask = -math.huge
+    -- (2.2) The run just saved, waiting for the game's total: {run, key, name, path, due, asked, give_up}.
+    local saved = nil
+    local SAVED_DELAY = 3       -- seconds after the next zone has loaded before asking
+    local SAVED_GIVE_UP = 90    -- seconds after the run ended to stop trying
+    -- (2.2) The run just started, waiting for the game's total to fix its start: {due, asked, give_up}.
+    local starting = nil
 
     -- Base reward per roaming NM, by sector (inverse of the table used to spot their kills).
     local roaming_reward = {}
@@ -2819,6 +2884,80 @@ do
         update_hud()
     end
 
+    -- (2.2) Corrects a saved run from the game's total, read after leaving Sortie. Gallimaufry
+    -- only comes in inside Sortie, so the total then is the run's end total.
+    local function apply_saved(value)
+        local s = saved
+        saved = nil
+        local run = s.run
+        local start = tonumber(run.start_total)
+        -- A total below the last one the game showed this run means some was spent since:
+        -- can't tell then. (end_total can be a guess, moved by lines with no total.)
+        if not start or value < (s.floor or start) or value < start then
+            return
+        end
+        local real = value - start
+        local old = tonumber(run.gain) or 0
+        -- A reward //galli kill added for a boss killed before the run's first total was seen
+        -- isn't in the game's figure for the run, so it isn't taken back off.
+        if real < old and (s.added or 0) > 0 then
+            real = math.max(real, math.min(old, real + s.added))
+        end
+        run.end_total = value
+        if real == old then
+            save_history()
+            return
+        end
+        run.gain = real
+        run.checked_gain = old
+        save_history()
+        -- The report's name carries the gain, so it's written again under the new one.
+        local note = ''
+        if s.path then
+            os.remove(s.path)
+            local ok, rel = pcall(write_run_archive, run, s.key, s.name)
+            note = ok and rel and ('  Report: ' .. rel) or ''
+        end
+        windower.add_to_chat(207, ('GalliMeter: checked the run just saved against the game\'s total: +%s, not +%s (%s %s).%s')
+            :format(comma_value(real), comma_value(old), comma_value(math.abs(real - old)),
+                real > old and 'missed' or 'counted twice', note))
+    end
+
+    function recalc.after_run(run, key, name, path, added)
+        starting = nil
+        if type(run) ~= 'table' or not tonumber(run.start_total) then
+            saved = nil   -- no total was seen this run, so there's nothing to check it against
+            return
+        end
+        saved = {run = run, key = key, name = name, path = path, added = added,
+                 floor = tonumber(state.current.last_line_total) or tonumber(run.start_total),
+                 give_up = os.clock() + SAVED_GIVE_UP}
+    end
+
+    -- (2.2) A run just started with no total yet: ask the game once the zone has loaded, so the
+    -- run's start is known (and it can be checked at the end) even if no chat line shows totals.
+    function recalc.at_start()
+        if state.current.start_total then
+            starting = nil
+            return
+        end
+        starting = {give_up = os.clock() + SAVED_GIVE_UP}
+    end
+
+    local function apply_start(value)
+        starting = nil
+        local cur = state.current
+        if not state.in_sortie or cur.start_total then
+            return
+        end
+        cur.start_total = math.max(value - (cur.gain or 0), 0)
+        cur.end_total = math.max(value, tonumber(cur.end_total) or 0)
+        -- A real total, as a chat line's would be: lines after it are checked against it.
+        cur.last_line_total = value
+        cur.untotaled = 0
+        update_hud()
+    end
+
     -- Any Currencies 2 answer (ours, or the main menu's) gives a reading.
     function recalc.on_currency(data)
         local value
@@ -2837,6 +2976,10 @@ do
         if waiting then
             waiting = nil
             apply(value, 0)
+        elseif saved and saved.asked and not state.in_sortie then
+            apply_saved(value)
+        elseif starting and state.in_sortie then
+            apply_start(value)
         end
     end
 
@@ -2878,6 +3021,47 @@ do
             waiting = nil
             report_chat(rc('GalliMeter recalc: the game didn\'t answer. Open Currencies 2 in the main menu, then //galli recalc.', report_colors.muted))
         end
+
+        -- (2.2) The run just saved (outside Sortie) or just started (inside it): ask once the
+        -- zone has loaded. No answer in time, or the wrong place by then: leave things as they are.
+        local now = os.clock()
+        if saved and (now > saved.give_up or state.in_sortie) then
+            saved = nil
+        end
+        if starting and (now > starting.give_up or not state.in_sortie or state.current.start_total) then
+            starting = nil
+        end
+        local job = saved or starting
+        if not job then
+            return
+        end
+        if job.asked then
+            if now - job.asked > ANSWER_WITHIN then
+                if job == saved then saved = nil else starting = nil end
+            end
+            return
+        end
+        if now < (ui.zoning_until or 0) then
+            job.due = nil
+            return
+        end
+        job.due = job.due or (now + SAVED_DELAY)
+        if now < job.due or waiting then
+            return
+        end
+        local info = windower.ffxi.get_info()
+        if not (info and info.logged_in) then
+            return
+        end
+        local ok = pcall(function()
+            packets.inject(packets.new('outgoing', 0x115, {}))
+        end)
+        if not ok then
+            saved, starting = nil, nil
+            return
+        end
+        job.asked = now
+        last_ask = now
     end
 end
 
@@ -2908,6 +3092,7 @@ do
         {sector = 'A', start = 20, stop = 58},
         {sector = 'C', start = 96, stop = 140},
         {sector = 'G', start = 178, stop = 258},
+        {sector = 'AM', start = 264, stop = 277},   -- (2.2) Aminon
         {sector = 'H', start = 280, stop = nil},
     }
     local ROAMING = {{'A', 62}, {'E', 168}, {'E', 262}}   -- E twice: it rematerialized
@@ -3255,6 +3440,8 @@ local function start_run()
     state.current.zone_id = info and info.zone or nil
     state.current.start_total = nil
     state.current.end_total = nil
+    state.current.last_line_total = nil
+    state.current.untotaled = nil
     state.current.gain = 0
     state.current.drops = new_drop_counts()
     state.current.coffers = new_coffers_state()
@@ -3318,13 +3505,23 @@ local function finalize_run(reason, ended_at)
 
     -- Also write a permanent, readable report for this run to data/runs/<character>/.
     -- Unlike history.lua (capped at max_history), these files are never trimmed.
-    local archive_ok, archive_path = pcall(write_run_archive, run, char_key, state.current.char_name)
+    local archive_ok, archive_path, archive_full = pcall(write_run_archive, run, char_key, state.current.char_name)
     if archive_ok and archive_path then
         windower.add_to_chat(207, ('Run saved: +%s gallimaufry. Report: %s  (//galli view to read it)'):format(
             comma_value(run.gain), archive_path))
     else
         windower.add_to_chat(207, ('Run saved: +%s gallimaufry.'):format(comma_value(run.gain)))
         windower.add_to_chat(123, 'Could not write the run report file: ' .. tostring(archive_path))
+    end
+
+    -- (2.2) A run that ended by leaving Sortie is checked against the game's own total once the
+    -- next zone has loaded, and corrected (history and report) if the two differ.
+    if reason == 'zone leave' then
+        local added = 0
+        for sector in pairs(state.current.rewards and state.current.rewards.added or {}) do
+            added = added + (boss_gallimaufry_by_sector[sector] or 0)
+        end
+        recalc.after_run(run, char_key, state.current.char_name, archive_ok and archive_full or nil, added)
     end
 
 end
@@ -3372,6 +3569,8 @@ do
             zone_id = tonumber(run.zone_id),
             start_total = tonumber(run.start_total),
             end_total = tonumber(run.end_total),
+            last_line_total = tonumber(run.last_line_total),
+            untotaled = tonumber(run.untotaled),
             gain = tonumber(run.gain) or 0,
             drops = copy_drop_counts(run.drops),
             coffers = copy_coffers(run.coffers),
@@ -3398,12 +3597,14 @@ do
         return nil
     end
 
-    -- Keeps the run in progress. Returns true if there was something to keep.
-    function carry.save()
+    -- Keeps the run in progress. Returns true if there was something to keep. (2.2) why: 'unload'
+    -- (the addon unloading or reloading), 'logout' (logged out or disconnected) or 'autosave'
+    -- (the 30-second save; found later, it means the game closed without either).
+    function carry.save(why)
         if not state.in_sortie or not has_content(state.current) then
             return false
         end
-        local data = {version = 1, saved_at = os.time(), run = copy_run(state.current)}
+        local data = {version = 1, saved_at = os.time(), kept = why or 'autosave', run = copy_run(state.current)}
         local f = io.open(path_for(state.current.char_key), 'w')
         if not f then
             return false
@@ -3423,7 +3624,10 @@ do
         state.current = copy_run(data.run)
         state.current.char_key = state.current.char_key or key
         state.current.no_join = left_sortie or nil
-        local ok, err = pcall(finalize_run, 'unload', tonumber(data.saved_at))
+        -- (2.2) How it ended: a reload ('unload', which a later run can be joined to), a logout,
+        -- or the game closing (the last 30-second save is all there is).
+        local how = (data.kept == 'logout' and 'logout') or (data.kept == 'autosave' and 'game closed') or 'unload'
+        local ok, err = pcall(finalize_run, how, tonumber(data.saved_at))
         state.current = live
         carry.clear(key)
         if not ok then
@@ -3453,15 +3657,29 @@ do
         state.total_validation.last_check_time = 0
         state.total_validation.last_total = nil
         carry.clear(key)
-        windower.add_to_chat(207, ('GalliMeter: picked up your run from before the reload (%s in, +%s gallimaufry so far).')
-            :format(format_duration(now - (state.current.start_time or now)), comma_value(state.current.gain)))
+        carry.waiting = nil
+        local before = (data.kept == 'logout' and 'you logged out')
+            or (data.kept == 'autosave' and 'the game closed') or 'the reload'
+        windower.add_to_chat(207, ('GalliMeter: picked up your run from before %s (%s in, +%s gallimaufry so far).')
+            :format(before, format_duration(now - (state.current.start_time or now)), comma_value(state.current.gain)))
         update_hud()
         reconcile_live_gallimaufry_total()
         snapshot_party_roster()
         return true
     end
 
-    -- Loaded or logged in outside Sortie: a kept run can't be continued, so file it.
+    -- A run kept by a logout or a closed game that can still be continued: the next zone-in to
+    -- Sortie may be the same run (a disconnect can put you back outside).
+    local function still_waiting(data)
+        local now = os.time()
+        return (data.kept == 'logout' or data.kept == 'autosave')
+            and now - (tonumber(data.saved_at) or 0) <= RESUME_WITHIN
+            and now - (tonumber(data.run.start_time) or 0) <= MAX_RUN_AGE
+    end
+
+    -- Loaded or logged in outside Sortie: a kept run can't be continued, so file it. (2.2) Unless
+    -- it was kept by a logout or a closed game less than 30 minutes ago: then it waits, and
+    -- carries on if you go back into Sortie in time (it's filed once it's too old).
     function carry.check()
         if state.in_sortie then
             return
@@ -3469,14 +3687,35 @@ do
         local player = windower.ffxi.get_player()
         local key = player and normalize_char_key(player.name)
         local data = key and read(key)
-        if data then
-            file_kept(key, data, true)
+        if not data then
+            carry.waiting = nil
+            return
         end
+        if still_waiting(data) then
+            if carry.waiting ~= key then
+                local left = RESUME_WITHIN - (os.time() - (tonumber(data.saved_at) or 0))
+                windower.add_to_chat(207, ('GalliMeter: your run from before %s (+%s) is kept; it carries on if you go back into Sortie within %s.')
+                    :format(data.kept == 'logout' and 'you logged out' or 'the game closed',
+                        comma_value(tonumber(data.run.gain) or 0), format_duration(math.max(left, 60))))
+            end
+            carry.waiting = key
+            carry.next_wait_check = os.clock() + 60
+            return
+        end
+        carry.waiting = nil
+        file_kept(key, data, true)
     end
 
     -- From prerender: keep the run every 30 seconds, so a crash loses at most that much.
+    -- (2.2) Outside Sortie, a waiting run is filed once a minute's check finds it too old.
     function carry.tick()
         if not state.in_sortie then
+            if carry.waiting and os.clock() >= (carry.next_wait_check or 0) then
+                carry.next_wait_check = os.clock() + 60
+                if state.player_name then
+                    carry.check()
+                end
+            end
             return
         end
         local now = os.clock()
@@ -3484,7 +3723,7 @@ do
             return
         end
         carry.next_save = now + AUTOSAVE_EVERY
-        carry.save()
+        carry.save('autosave')
     end
 
     ----------------------------------------------------------------------------
@@ -3548,7 +3787,7 @@ do
         merge_coffers_in_place(cur.coffers, copy_coffers(older.coffers))
 
         local kills = copy_boss_kills(older.boss_kills)
-        for _, sector in ipairs(sector_order) do
+        for _, sector in ipairs(boss_key_order) do
             cur.boss_kills[sector] = cur.boss_kills[sector] or kills[sector]
         end
         for sector, enc in pairs(copy_boss_encounters(older.boss_encounters)) do
@@ -3597,6 +3836,8 @@ local function enter_sortie()
     end
     -- (1.4) And if the run before it was cut off by a reload, join the two.
     carry.join_previous()
+    -- (2.2) No total seen yet for this run: read it from the game once the zone has loaded.
+    recalc.at_start()
     show_if_needed()
 end
 
@@ -3670,7 +3911,7 @@ local function boss_encounter_report_lines(encounters)
 
     for _, item in ipairs(ordered) do
         local sector, enc = item.sector, item.enc
-        local name = sector .. ' (' .. (enc.boss_name or major_boss_by_sector[sector] or '?') .. ')'
+        local name = sector == 'AM' and 'Aminon' or (sector .. ' (' .. (enc.boss_name or major_boss_by_sector[sector] or '?') .. ')')
         if not enc.start_time then
             lines[#lines + 1] = name .. ' killed ' .. os.date('%H:%M:%S', enc.end_time)
         elseif not enc.end_time then
@@ -3838,7 +4079,8 @@ local function show_splits(arg)
     local encounters = type(run.boss_encounters) == 'table' and run.boss_encounters or {}
     for _, e in ipairs(timeline) do
         local is_boss = e.kind == 'boss'
-        local line = format_duration(e.elapsed) .. '  ' .. (e.sector or '?') .. ' ' .. (e.name or '?')
+        local line = format_duration(e.elapsed) .. '  ' .. (e.sector == 'AM' and 'Aminon'
+            or ((e.sector or '?') .. ' ' .. (e.name or '?')))
         if is_boss then
             local enc = encounters[e.sector]
             if type(enc) == 'table' and enc.start_time and enc.end_time then
@@ -4081,18 +4323,36 @@ local function apply_gain(gain, total)
     end
 
     -- Guard against duplicate delivery of the same line (original/modified text callbacks)
-    -- and against relayed stale lines that report an older total.
-    if total and state.current.end_total and total <= state.current.end_total then
+    -- and against relayed stale lines that report an older total. (2.2) Compared with the last
+    -- total a line really showed, not end_total: a gain-only line moves end_total by a guess,
+    -- and a repeated one used to push it past the next real total, which was then skipped.
+    local last_seen = state.current.last_line_total or state.current.end_total
+    if total and last_seen and total <= last_seen then
         return
     end
 
     if total then
+        local prev_line = state.current.last_line_total
+        local untotaled = tonumber(state.current.untotaled) or 0
+        state.current.last_line_total = total
+        state.current.untotaled = 0
         if not state.current.start_total then
             state.current.start_total = math.max(total - (gain or 0) - (state.current.gain or 0), 0)
         end
 
-        local previous_total = state.current.end_total or state.current.start_total
-        local total_delta = math.max(total - previous_total, 0)
+        -- (2.2) Lines with no total since the last line with one: the total says how much really
+        -- came in between, so anything they added past that was a line counted twice. Only those
+        -- lines are checked, so a reward //galli kill added is left alone.
+        if prev_line and untotaled > 0 then
+            local covered = math.max(total - prev_line - (gain or 0), 0)
+            local excess = untotaled - covered
+            if excess > 0 then
+                state.current.gain = math.max((state.current.gain or 0) - excess, 0)
+                windower.add_to_chat(207, ('GalliMeter: %s gallimaufry was counted twice (a repeated line); taken back off.'):format(
+                    comma_value(excess)))
+            end
+        end
+
         state.current.end_total = total
 
         local calculated_gain = math.max(state.current.end_total - state.current.start_total, 0)
@@ -4107,6 +4367,7 @@ local function apply_gain(gain, total)
         end
     else
         state.current.gain = (state.current.gain or 0) + (gain or 0)
+        state.current.untotaled = (tonumber(state.current.untotaled) or 0) + (gain or 0)
         if state.current.end_total then
             state.current.end_total = state.current.end_total + (gain or 0)
         end
@@ -4566,7 +4827,8 @@ write_run_archive = function(run, char_key, char_name)
     f:write('\n')
     f:close()
 
-    return 'data/runs/' .. (char_key or 'unknown') .. '/' .. name
+    -- The path to show in chat, and (2.2) the full one, so the file can be replaced later.
+    return 'data/runs/' .. (char_key or 'unknown') .. '/' .. name, dir .. name
 end
 
 -- Lists file names in a folder. Uses windower.get_dir when available (no console window),
@@ -4727,7 +4989,17 @@ windower.register_event('login', function()
 end)
 
 windower.register_event('logout', function()
-    leave_sortie()
+    -- (2.2) Logging out (or a disconnect) mid-run keeps the run, as a reload does: back in Sortie
+    -- within 30 minutes, it carries on as the same run. Before 2.2 it was saved as finished.
+    if state.in_sortie and carry.save('logout') then
+        windower.add_to_chat(207, 'GalliMeter: logged out mid-run; the run is kept and carries on if you\'re back in Sortie within 30 minutes.')
+        state.in_sortie = false
+        if not state.inventory_full then
+            hud:hide()
+        end
+    else
+        leave_sortie()
+    end
     state.player_name = nil
 end)
 
@@ -4742,7 +5014,7 @@ windower.register_event('unload', function()
     -- (1.2) Mid-run, keep the run so the next load continues it (or files it if that can't be
     -- done); only fall back to filing it now if it couldn't be kept.
     if state.in_sortie then
-        if carry.save() then
+        if carry.save('unload') then
             windower.add_to_chat(207, 'GalliMeter: run in progress kept; it carries on when GalliMeter loads again.')
         else
             finalize_run('unload')
@@ -5059,7 +5331,7 @@ windower.register_event('addon command', function(cmd, ...)
     if cmd == 'kill' or cmd == 'unkill' then
         if not args[1] then
             local dead = boss_kills_summary_string(state.current.boss_kills, true)
-            windower.add_to_chat(207, ('Usage: //galli %s <sector A-H or boss name>. Killed this run: %s')
+            windower.add_to_chat(207, ('Usage: //galli %s <sector A-H, boss name or aminon>. Killed this run: %s')
                 :format(cmd, (state.in_sortie and dead) or 'none'))
             return
         end
@@ -5072,7 +5344,8 @@ windower.register_event('addon command', function(cmd, ...)
             windower.add_to_chat(123, 'GalliMeter: ' .. why .. '.')
             return
         end
-        local label = sector .. ' ' .. major_boss_by_sector[sector]
+        local label = sector == 'AM' and 'Aminon' or (sector .. ' ' .. major_boss_by_sector[sector])
+        local undo = sector == 'AM' and 'aminon' or sector
         if cmd == 'kill' then
             local marked, added = apply_major_boss_kill(sector, true)
             if not marked then
@@ -5080,6 +5353,9 @@ windower.register_event('addon command', function(cmd, ...)
             elseif added > 0 then
                 windower.add_to_chat(207, ('GalliMeter: %s marked dead; its %s gallimaufry added to this run (now +%s). //galli unkill %s to undo.')
                     :format(label, comma_value(added), comma_value(state.current.gain), sector))
+            elseif not boss_gallimaufry_by_sector[sector] then
+                -- (2.2) Aminon: no known fixed reward, so nothing is added.
+                windower.add_to_chat(207, ('GalliMeter: %s marked dead. //galli unkill %s to undo.'):format(label, undo))
             else
                 windower.add_to_chat(207, ('GalliMeter: %s marked dead; its %s gallimaufry was already counted from chat. //galli unkill %s to undo.')
                     :format(label, comma_value(boss_gallimaufry_by_sector[sector] or 0), sector))
