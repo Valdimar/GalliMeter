@@ -67,9 +67,9 @@ From top to bottom:
   shorten to `3/8`, and if it's still tight the NM count moves up beside the boss name, so the
   two never overlap. The window widens itself if needed so every boss name fits in full.
   The line above the board shows the #? mystery coffers on each floor.
-- **Aminon** (2.2) has a slim row under the basement: green with the time into the run it was killed
-  (`killed at 41m 20s`), amber while you're fighting it, `not fought` until then. Its kill is in
-  `//galli splits` and the reports like any boss's.
+- **Aminon** (2.2) has a slim row under the basement: green with the time into the run it was
+  killed (`killed at 41m 20s`), amber while you're fighting it, `not fought` until then. Its kill
+  is in `//galli splits` and the reports like any boss's.
 - A boss's cell turns amber from the first time it acts or is acted on, and green at the kill
   (from the "defeats" / "falls to the ground" line, or `//galli kill`, below). Fight times are in
   `//galli splits` and the reports; the window has no separate fight block (removed in 1.0 for a
@@ -100,9 +100,9 @@ How it behaves:
   The run's gain, then the top floor (A-D) above the line and the basement (E-H) below it. A
   sector's letter is green once its boss is killed and grey until then; next to it, the coffers
   opened there out of those its status report counted, green once they're all open, or `-` until a
-  report for that sector has come in. **Aminon** (2.2) is green once killed, amber while fought, grey
-  until then. The INVENTORY FULL bar still shows when your bags are full. It
-  keeps the same size for the whole run. **+** brings the full window back. (Game-style window only;
+  report for that sector has come in. **Aminon** (2.2) is green once killed, amber while fought,
+  grey until then. The INVENTORY FULL bar still shows when your bags are full. It keeps the same
+  size for the whole run. **+** brings the full window back. (Game-style window only;
   the plain text box has no minimized view.)
 - **Each view keeps its own spot** (1.9): drag the full window and the minimized one anywhere, and
   each opens where you last left it (`pos` and `min_pos` under `window` in `data/settings.xml`). The
@@ -157,15 +157,14 @@ out, and every 30 seconds during a run, so a game crash loses at most that much.
 
 - **Loaded again in Sortie within 30 minutes:** the run continues, with its start time,
   coffers, kills, drops and gain, and chat says `picked up your run from before the reload` (or
-  `before you logged out`, or `before the game closed`).
+  `before you logged out`, or `before the game closed`). Gallimaufry gained while it was unloaded
+  is recovered from the running total on the next gain line. Coffers opened and kills while it was
+  unloaded aren't seen (a sector's coffers come back with its next status report line).
 - **Logged out or disconnected (2.2):** the run is kept, not saved as finished. If you log back in
   outside Sortie, chat says the run is kept and for how long; go back into Sortie within 30
   minutes of logging out and it carries on as the same run. After that it's saved as a finished
   run (ended by `logout`). The same goes for a run kept by the 30-second save when the game closed
   without GalliMeter unloading (ended by `game closed`).
-  Gallimaufry gained while it was unloaded is recovered from the running total on the next gain
-  line. Coffers opened and kills while it was unloaded aren't seen (a sector's coffers come back
-  with its next status report line).
 - **A run already split by a reload** (by a version before 1.2, or loaded too late) is joined
   back together (1.4): when a run starts in Sortie less than 30 minutes after the last saved run
   ended because GalliMeter was unloaded, the two are combined into one, and chat says `joined this
@@ -183,14 +182,15 @@ If GalliMeter missed a kill (its "defeats" / "falls to the ground" line never re
 or the addon wasn't loaded at the time), mark it yourself during the run:
 
 - `//galli kill <sector or boss>`: `//galli kill A`, `//galli kill ghatjot`, or the start of a
-  name, `//galli kill trib`. Aminon is `//galli kill aminon` (or `am`). The cell turns green and the kill is added to `//galli splits` and the
-  run's report, marked `(marked by hand)` and timed to when you typed it.
+  name, `//galli kill trib`; Aminon is `//galli kill aminon` (or `am`). The cell turns green and
+  the kill is added to `//galli splits` and the run's report, marked `(marked by hand)` and timed
+  to when you typed it.
 - **Its gallimaufry is added to the run** (1.5): 2,000 for a ground-floor boss (A-D), 10,000 for a
-  basement boss (E-H), from BG Wiki. Nothing is added for Aminon: no fixed reward for him is
-  known. But only if chat didn't already count it: when the kill line
+  basement boss (E-H), from BG Wiki. But only if chat didn't already count it: when the kill line
   was missed but the reward line came in, GalliMeter has that gain already, and chat says `its
   2,000 gallimaufry was already counted from chat` instead of adding it twice. (GalliMeter notes
-  every gain of exactly 2,000 or 10,000 that no seen kill claimed, for this.)
+  every gain of exactly 2,000 or 10,000 that no seen kill claimed, for this.) Nothing is added for
+  Aminon: no fixed reward for him is known.
 - `//galli unkill <sector or boss>` undoes one marked by mistake (from chat or by hand). Its split
   goes; if its fight was seen starting, the cell goes back to amber. Gallimaufry that `//galli
   kill` added is taken back off; a reward that really came in from chat stays (it's real).
